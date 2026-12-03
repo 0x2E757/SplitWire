@@ -131,7 +131,7 @@ impl StatusReporter {
             }
             (summary.rx_total, summary.tx_total) = traffic.totals();
         }
-        summary.upstream = active.upstream.first().copied();
+        summary.upstream = active.upstream.servers().first().copied();
         summary.learned = active.routes.lock().unwrap().learned_ips().len() as u64;
         summary.dns_rtt_ms = parts
             .resolvers

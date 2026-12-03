@@ -163,7 +163,7 @@ impl StatusText {
             .map_or(String::new(), |ms| format!(" (DNS {ms} ms)"));
         row(
             "Upstream DNS",
-            format!("{}{rtt}", Self::or_none(&upstream.join(", "))),
+            format!("{}{rtt}", Self::or_fallback(&upstream.join(", "))),
         );
         row(
             "Keepalive",
@@ -305,5 +305,14 @@ impl StatusText {
 
     fn or_none(text: &str) -> &str {
         if text.is_empty() { "none" } else { text }
+    }
+
+    /// A profile without servers of its own resolves its listed names through the fallback DNS.
+    fn or_fallback(text: &str) -> &str {
+        if text.is_empty() {
+            "the fallback DNS"
+        } else {
+            text
+        }
     }
 }

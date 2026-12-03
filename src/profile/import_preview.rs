@@ -1,8 +1,8 @@
 use std::net::Ipv4Addr;
 
 use super::{
-    ChangeRow, CheckLevel, ConfLine, ImportCheck, ImportChecks, LineOutcome, OtherProfile,
-    ParsedConf, Pin, Profile, ProfileFacts, ProfileFields, ProfileName, WgConfParser,
+    ChangeRow, CheckLevel, ConfLine, ImportCheck, ImportChecks, InitialList, LineOutcome,
+    OtherProfile, ParsedConf, Pin, Profile, ProfileFacts, ProfileFields, ProfileName, WgConfParser,
 };
 use crate::list::ListSet;
 
@@ -113,6 +113,10 @@ impl ImportPreview {
             answers: context.answers,
         };
         preview.checks = checks.run(request.name, &new.facts, context.endpoint_addresses);
+        if replaced.is_none() {
+            let list = InitialList::of(request.name, &conf.allowed, context.lists);
+            preview.checks.extend(list.checks());
+        }
         if let Some(old) = replaced.filter(|p| p.connected) {
             preview.checks.push(ImportCheck {
                 level: CheckLevel::Warn,
@@ -262,6 +266,36 @@ mod tests {
             (CheckLevel::Warn, "Will reconnect")
         );
         assert!(!preview.blocks());
+    }
+
+    #[test]
+    fn only_a_new_profile_starts_its_list_from_allowed_ips() {
+        let stored = sample_profile();
+        let text = format!(
+            "{}AllowedIPs = 203.0.113.21/32, 10.20.0.0/16\n",
+            conf(OTHER_PRIVATE, "10.88.4.12/24", "", "vpn.example.com:51820")
+                .replace("DNS = \n", "")
+        );
+        let titles = |preview: &ImportPreview| -> Vec<String> {
+            preview.checks.iter().map(ToString::to_string).collect()
+        };
+        let new = preview("Partner", &text, &[], None);
+        assert!(!new.blocks(), "{:?}", new.problems());
+        assert!(
+            titles(&new).contains(
+                &"List from AllowedIPs: 203.0.113.21, 10.20.0.0/16 go through the tunnel from the \
+              start"
+                    .to_owned()
+            )
+        );
+        let others = [known("Contoso", 3, stored.facts.clone(), false)];
+        let replace = preview("Contoso", &text, &others, Some(&stored));
+        assert!(replace.replace);
+        assert!(
+            titles(&replace)
+                .iter()
+                .all(|t| !t.starts_with("List from AllowedIPs"))
+        );
     }
 
     #[test]

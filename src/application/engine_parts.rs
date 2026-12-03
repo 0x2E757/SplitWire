@@ -9,7 +9,8 @@ use crate::alerts::{AlertKind, AlertTexts};
 use crate::clock::Clock;
 use crate::config::{SettingProblem, Settings, StateFile};
 use crate::dns::{
-    DnsCacheFlusher, DnsExchangeFactory, NrptPolicyProbe, NrptSync, ResolverSet, SharedPolicy,
+    DnsCacheFlusher, DnsExchangeFactory, Forwarder, NrptPolicyProbe, NrptSync, ResolverSet,
+    SharedPolicy,
 };
 use crate::list::{ListSet, ProfileMatcher, SharedProfileMatcher};
 use crate::logs::Log;
@@ -26,6 +27,9 @@ pub struct EngineParts {
     pub route_table: Arc<dyn RouteTable>,
     pub flusher: Arc<dyn DnsCacheFlusher>,
     pub bound: Arc<dyn DnsExchangeFactory>,
+    /// The fallback servers through the unbound exchange: unlisted names, and the listed names
+    /// of a profile without an upstream of its own.
+    pub fallback: Forwarder,
     pub nrpt: NrptSync,
     pub nrpt_policy: Arc<dyn NrptPolicyProbe>,
     pub guards: GuardSource,

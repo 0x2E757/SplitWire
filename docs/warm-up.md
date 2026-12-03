@@ -13,12 +13,14 @@ A peer with no `PersistentKeepalive` handshakes only when traffic comes. When th
 Connect sends it one probe (`ProfileResolver::probe`): an SOA query for the profile's first listed domain, or `.`
 without one, to the upstream through the bound exchange, asked once. Its answer counts as the upstream's first;
 its failure is not recorded. The probe needs step 6's /32s to the upstream: the bound socket has no other route.
-Its time counts toward the 10 s. The step's detail ends with how it went:
+Its time counts toward the 10 s. A profile on the fallback DNS has nothing to probe through the tunnel: without a
+keepalive it neither probes nor waits. The step's detail ends with how it went:
 
 | Detail | When |
 |---|---|
 | `first handshake after 1.3 s` | the driver reported one |
 | `probe sent; first handshake after 0.8 s` | the same, after a probe |
+| `no keepalive and no upstream: the first handshake comes with traffic` | no keepalive, no upstream, no handshake yet |
 | `[probe sent; ]no handshake within 10 s; connecting anyway` | none came: the Connect still succeeds and raises `handshake_stale` ("No handshake yet") until `TunnelWatch` sees a handshake |
 
 ## Upstream patience

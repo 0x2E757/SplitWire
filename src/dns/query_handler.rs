@@ -247,11 +247,9 @@ mod tests {
             ("AcmeCorp", "SplitWire-AcmeCorp"),
             ("Contoso", "SplitWire-Contoso"),
         ] {
-            let resolver = ProfileResolver::new(
-                vec![UPSTREAM.parse().unwrap()],
-                exchange(&zone, via),
-                clock.clone(),
-            );
+            let servers = Arc::new(ServerSet::new(vec![UPSTREAM.parse().unwrap()]));
+            let resolver =
+                ProfileResolver::new(Forwarder::new(exchange(&zone, via), servers), clock.clone());
             resolvers.insert(profile, Arc::new(resolver));
         }
         let lists = ListSet::load([

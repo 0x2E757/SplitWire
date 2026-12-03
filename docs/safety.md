@@ -10,8 +10,9 @@ it changes, so each rule protects that connection.
 3. A profile's routes go only on its own adapter's LUID, with metric 7 and protocol NETMGMT. No other route is
    modified or deleted. Never an IPv6 route.
 4. A learned /32 belongs to one profile at a time; there is no preemption.
-5. A profile's upstream DNS queries leave only through its adapter. The proxy binds loopback only. Endpoints are
-   resolved only through the fallback DNS.
+5. A profile's upstream DNS queries leave only through its adapter; a profile without an upstream asks the
+   fallback DNS, never through a tunnel. The proxy binds loopback only. Endpoints are resolved only through the
+   fallback DNS.
 6. Adapters get no gateway, no DNS servers and no DNS registration. No kill switch, no firewall rules.
 7. NRPT: only `SplitWire-*` keys with `Comment=SplitWire`, exactly the union of the connected profiles' domains, each
    with at least 2 labels, and only while the proxy serves. Never a child process.

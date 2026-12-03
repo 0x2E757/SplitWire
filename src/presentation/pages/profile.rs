@@ -117,12 +117,17 @@ impl ProfileSource<'_> {
             .collect();
         let scope = SettingsScope::Profile(name.clone());
         let field = |key: &str| SettingsEdit::field(scope.clone(), key);
-        let upstream_default = detail
-            .upstream
-            .iter()
-            .map(|s| s.ip().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+        // No servers of its own: the profile's listed names resolve through the fallback DNS.
+        let upstream_default = if detail.upstream.is_empty() {
+            "fallback DNS".to_owned()
+        } else {
+            detail
+                .upstream
+                .iter()
+                .map(|s| s.ip().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let conf_mtu = detail.mtu;
         let make_field = |key: &str, placeholder: String, fix: Option<String>| {
             let f = field(key);

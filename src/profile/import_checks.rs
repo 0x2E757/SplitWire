@@ -180,7 +180,9 @@ impl ImportChecks<'_> {
             return vec![Self::check(
                 CheckLevel::Info,
                 "No DNS server".into(),
-                "Set Upstream DNS in the profile settings before connecting".into(),
+                "Listed names resolve through the fallback DNS; their answers route through \
+                 the tunnel"
+                    .into(),
             )];
         }
         let shared: Vec<ImportCheck> = facts
@@ -272,7 +274,8 @@ mod tests {
                 ),
                 (
                     CheckLevel::Info,
-                    "No DNS server: Set Upstream DNS in the profile settings before connecting"
+                    "No DNS server: Listed names resolve through the fallback DNS; their \
+                     answers route through the tunnel"
                         .into()
                 ),
             ]

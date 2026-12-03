@@ -39,6 +39,15 @@ impl Forwarder {
         Self { exchange, servers }
     }
 
+    /// The same servers through another exchange (an adapter's new index).
+    pub fn with_exchange(&self, exchange: Arc<dyn DnsExchange>) -> Self {
+        Self::new(exchange, self.servers.clone())
+    }
+
+    pub fn servers(&self) -> Vec<SocketAddr> {
+        self.servers.get()
+    }
+
     pub fn forward(&self, query: &[u8]) -> io::Result<Vec<u8>> {
         let mut kind = io::ErrorKind::Other;
         let mut failures = Vec::new();

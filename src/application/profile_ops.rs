@@ -57,7 +57,7 @@ impl<'a> ProfileOps<'a> {
     ) -> Result<ProfileFacts, ProfileError> {
         self.inventory
             .profiles
-            .import(name, conf_text, colour, replace)
+            .import(name, conf_text, colour, replace, &self.inventory.lists)
     }
 
     /// Deletes the profile's folder; it must be disconnected first.

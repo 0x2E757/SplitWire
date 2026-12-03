@@ -6,8 +6,8 @@ use std::time::SystemTime;
 use super::{ActiveProfile, DnsProxy, EngineParts, Inventory, Teardown};
 use crate::alerts::AlertTexts;
 use crate::config::ProfileSettings;
-use crate::dns::ProfileResolver;
 use crate::dns::wire::{DnsQuery, TYPE_SOA};
+use crate::dns::{Forwarder, ProfileResolver, ServerSet, Upstream};
 use crate::net::Ipv4Net;
 use crate::profile::{Profile, ProfileFacts, ProfileName, ProfileState};
 use crate::routes::RouteManager;
@@ -26,7 +26,8 @@ enum Outcome {
 /// done are undone in reverse, and the other profiles are not touched. Step 7 waits for the
 /// peer's first handshake, so NRPT (step 9) sends no name to a tunnel that cannot carry it yet;
 /// a peer without a keepalive is probed first, since only traffic makes it handshake. A Connect
-/// without a handshake still succeeds, with `handshake_stale` raised.
+/// without a handshake still succeeds, with `handshake_stale` raised. A profile without an
+/// upstream of its own resolves its listed names through the fallback DNS.
 pub struct ConnectRun<'a> {
     parts: &'a EngineParts,
     inventory: &'a mut Inventory,
@@ -34,7 +35,7 @@ pub struct ConnectRun<'a> {
     attempt: ConnectAttempt,
     profile: Option<Profile>,
     settings: ProfileSettings,
-    upstream: Vec<SocketAddrV4>,
+    upstream: Upstream,
     spec: Option<TunnelSpec>,
     link: Option<TunnelLink>,
     /// `Tunnel::up` failed at its peer: step 4 is done, step 5 fails with this.
@@ -57,7 +58,7 @@ impl<'a> ConnectRun<'a> {
             attempt,
             profile: None,
             settings: ProfileSettings::default(),
-            upstream: Vec::new(),
+            upstream: Upstream::Fallback,
             spec: None,
             link: None,
             peer_error: None,
@@ -172,7 +173,7 @@ impl<'a> ConnectRun<'a> {
         }
     }
 
-    /// 1: the settings files valid, the keys decrypted, an upstream DNS known.
+    /// 1: the settings files valid, the keys decrypted, the upstream chosen.
     fn profile(&mut self) -> Result<Outcome, String> {
         if let Err(problems) = &self.inventory.settings {
             return Err(format!("splitwire.conf is invalid: {}", problems[0]));
@@ -188,23 +189,15 @@ impl<'a> ConnectRun<'a> {
             .profiles
             .open(&self.name)
             .map_err(|e| e.to_string())?;
-        self.upstream = if settings.upstream.is_empty() {
-            let dns = &profile.facts.dns;
-            dns.iter().map(|ip| SocketAddrV4::new(*ip, 53)).collect()
-        } else {
-            settings.upstream.clone()
-        };
-        if self.upstream.is_empty() {
-            return Err(
-                "no upstream DNS: the profile has no DNS= and profile.conf sets no upstream".into(),
-            );
-        }
+        self.upstream = Upstream::choose(&settings.upstream, &profile.facts.dns);
         self.settings = settings;
         self.profile = Some(profile);
-        Ok(Outcome::Done(format!(
-            "keys decrypted; upstream {}",
-            Self::join(&self.upstream)
-        )))
+        Ok(Outcome::Done(match &self.upstream {
+            Upstream::Fallback => {
+                "keys decrypted; no upstream: listed names resolve through the fallback DNS".into()
+            }
+            servers => format!("keys decrypted; upstream {servers}"),
+        }))
     }
 
     /// 2: the first connected profile starts the proxy.
@@ -314,7 +307,7 @@ impl<'a> ConnectRun<'a> {
         let settings = self.inventory.settings.as_ref().expect("checked at step 1");
         let now = self.parts.clock.now();
         let name = self.name.to_string();
-        let upstream_ips: Vec<Ipv4Addr> = self.upstream.iter().map(|s| *s.ip()).collect();
+        let upstream_ips: Vec<Ipv4Addr> = self.upstream.servers().iter().map(|s| *s.ip()).collect();
         let mut routes = RouteManager::new(
             self.parts.route_table.clone(),
             link.luid,
@@ -359,9 +352,10 @@ impl<'a> ConnectRun<'a> {
         )))
     }
 
-    /// 7: the upstream exchange bound to this adapter, and the profile's resolver; then the
-    /// peer's first handshake awaited. The probe of a peer without a keepalive needs this step:
-    /// the bound socket reaches the upstream only through step 6's routes.
+    /// 7: the profile's resolver, its upstream asked through an exchange bound to this adapter,
+    /// or the fallback's; then the peer's first handshake awaited. The probe of a peer without a
+    /// keepalive needs this step: the bound socket reaches the upstream only through step 6's
+    /// routes.
     fn dns(&mut self) -> Result<Outcome, String> {
         let link = self.link.expect("step 4 done");
         let profile = self
@@ -369,33 +363,39 @@ impl<'a> ConnectRun<'a> {
             .active
             .get(self.name.as_str())
             .expect("step 6 done");
-        let exchange = self.parts.bound.bound(profile.spec.address, link.if_index);
-        let servers: Vec<SocketAddr> = self.upstream.iter().map(|s| SocketAddr::V4(*s)).collect();
-        let resolver = Arc::new(ProfileResolver::new(
-            servers,
-            exchange,
-            self.parts.clock.clone(),
-        ));
+        let (forwarder, asked) = match &self.upstream {
+            Upstream::Fallback => (self.parts.fallback.clone(), "the fallback DNS".to_owned()),
+            Upstream::Servers(servers) => {
+                let exchange = self.parts.bound.bound(profile.spec.address, link.if_index);
+                let servers: Vec<SocketAddr> = servers.iter().map(|s| SocketAddr::V4(*s)).collect();
+                let forwarder = Forwarder::new(exchange, Arc::new(ServerSet::new(servers)));
+                let asked = format!(
+                    "upstream {} from {} through index {}",
+                    self.upstream, profile.spec.address, link.if_index
+                );
+                (forwarder, asked)
+            }
+        };
+        let resolver = Arc::new(ProfileResolver::new(forwarder, self.parts.clock.clone()));
         self.parts
             .resolvers
             .insert(self.name.as_str(), resolver.clone());
         let handshake = self.first_handshake(profile.spec.keepalive, &resolver);
-        Ok(Outcome::Done(format!(
-            "upstream {} from {} through index {}; {handshake}",
-            Self::join(&self.upstream),
-            profile.spec.address,
-            link.if_index
-        )))
+        Ok(Outcome::Done(format!("{asked}; {handshake}")))
     }
 
     /// Waits up to `HandshakeWait::WAIT` for the peer's first handshake. A peer without a
-    /// keepalive handshakes only when traffic comes, so it gets one probe first.
+    /// keepalive handshakes only when traffic comes, so it gets one probe first; without an
+    /// upstream of its own there is nothing to probe through the tunnel, and no wait.
     fn first_handshake(&mut self, keepalive: u16, resolver: &ProfileResolver) -> String {
         let name = self.name.as_str();
         let clock = &*self.parts.clock;
         let wait = HandshakeWait::new(&*self.parts.tunnel, clock);
         let since = clock.now();
         let probe = keepalive == 0 && wait.current(name).is_none();
+        if probe && self.upstream.is_fallback() {
+            return "no keepalive and no upstream: the first handshake comes with traffic".into();
+        }
         if probe {
             resolver.probe(&self.probe_query());
         }
@@ -475,13 +475,5 @@ impl<'a> ConnectRun<'a> {
             endpoint,
             keepalive: facts.keepalive,
         }
-    }
-
-    fn join(servers: &[SocketAddrV4]) -> String {
-        servers
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
     }
 }

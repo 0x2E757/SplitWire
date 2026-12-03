@@ -133,7 +133,7 @@ pub fn page(context: &PageContext, view: &SettingsPageView, key: String) -> Page
             let body = format!(
                 "{}{}{}{}",
                 Kit::xrow(&mut out, "Connect at boot", "If this profile was connected when the service stopped, connect it again when the service starts, before anyone signs in", &boot, p.boot.1, false, None, true),
-                field_row(&mut out, &p.upstream, "Upstream DNS", "Servers for this profile’s listed names, asked through its adapter. Empty: the profile’s DNS. 1–4 IPv4[:port]", 220, None, false, ""),
+                field_row(&mut out, &p.upstream, "Upstream DNS", "Servers for this profile’s listed names, asked through its adapter. Empty: the profile’s DNS, else the fallback DNS. 1–4 IPv4[:port]", 220, None, false, ""),
                 field_row(&mut out, &p.mtu, "MTU", "Empty: the profile’s MTU; 1280–1500", 140, None, false, &open_link),
                 Kit::xrow(&mut out, "Profile", &p.about, &format!("{open_page}{replace}{remove}"), false, false, None, false),
             );

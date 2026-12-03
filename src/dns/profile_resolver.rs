@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::wire::{DnsQuery, DnsResponse, RCODE_NOERROR, TYPE_AAAA};
-use super::{CacheKey, DnsCache, DnsExchange, Forwarder, ServerSet, UpstreamWarmup};
+use super::{CacheKey, DnsCache, DnsExchange, Forwarder, UpstreamWarmup};
 use crate::clock::Clock;
 use crate::stats::{UpstreamHealth, UpstreamHealthState};
 
@@ -27,12 +27,11 @@ pub struct Resolution {
     pub recovered: bool,
 }
 
-/// One connected profile's resolver: its own cache partition, its upstream servers asked
-/// through its bound exchange (with patience while the tunnel is fresh or cold), and the
-/// upstream's health.
+/// One connected profile's resolver: its own cache partition, its upstream asked through its
+/// forwarder (with patience while the tunnel is fresh or cold), and the upstream's health. The
+/// forwarder is the profile's servers through its bound exchange, or the fallback's.
 pub struct ProfileResolver {
-    servers: Arc<ServerSet>,
-    exchange: RwLock<Arc<dyn DnsExchange>>,
+    forwarder: RwLock<Forwarder>,
     cache: Mutex<DnsCache>,
     health: UpstreamHealth,
     warmup: Mutex<UpstreamWarmup>,
@@ -43,14 +42,9 @@ pub struct ProfileResolver {
 impl ProfileResolver {
     pub const CACHE_CAPACITY: usize = 10_000;
 
-    pub fn new(
-        servers: Vec<SocketAddr>,
-        exchange: Arc<dyn DnsExchange>,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
+    pub fn new(forwarder: Forwarder, clock: Arc<dyn Clock>) -> Self {
         Self {
-            servers: Arc::new(ServerSet::new(servers)),
-            exchange: RwLock::new(exchange),
+            forwarder: RwLock::new(forwarder),
             cache: Mutex::new(DnsCache::new(Self::CACHE_CAPACITY)),
             health: UpstreamHealth::default(),
             warmup: Mutex::new(UpstreamWarmup::new(clock.now())),
@@ -69,11 +63,9 @@ impl ProfileResolver {
     /// whose packet makes a peer without a keepalive handshake. An answer counts as the
     /// upstream's first; a failure is not recorded, since the tunnel may not carry it yet.
     pub fn probe(&self, query: &[u8]) -> bool {
-        let exchange = self.exchange.read().unwrap().clone();
+        let forwarder = self.forwarder.read().unwrap().clone();
         let rtt = Instant::now();
-        let answered = Forwarder::new(exchange, self.servers.clone())
-            .forward(query)
-            .is_ok();
+        let answered = forwarder.forward(query).is_ok();
         if answered {
             self.health.record_success(self.clock.now(), rtt.elapsed());
         }
@@ -82,7 +74,8 @@ impl ProfileResolver {
 
     /// Uses a new exchange from now on (the adapter's index changed).
     pub fn rebind(&self, exchange: Arc<dyn DnsExchange>) {
-        *self.exchange.write().unwrap() = exchange;
+        let mut forwarder = self.forwarder.write().unwrap();
+        *forwarder = forwarder.with_exchange(exchange);
     }
 
     /// The answer from the cache, else from the upstream, with TTLs capped at `max_ttl`.
@@ -128,7 +121,7 @@ impl ProfileResolver {
     }
 
     pub fn servers(&self) -> Vec<SocketAddr> {
-        self.servers.get()
+        self.forwarder.read().unwrap().servers()
     }
 
     pub fn health(&self) -> UpstreamHealthState {
@@ -146,9 +139,9 @@ impl ProfileResolver {
     fn ask_upstream(&self, query: &DnsQuery) -> io::Result<(DnsResponse, bool)> {
         let started = self.clock.now();
         loop {
-            let exchange = self.exchange.read().unwrap().clone();
+            let forwarder = self.forwarder.read().unwrap().clone();
             let (before, rtt) = (self.clock.now(), Instant::now());
-            let error = match Forwarder::new(exchange, self.servers.clone()).forward(query.raw()) {
+            let error = match forwarder.forward(query.raw()) {
                 Ok(raw) => {
                     let response = DnsResponse::parse(raw).map_err(io::Error::other);
                     return self.record(response, rtt.elapsed());
@@ -227,8 +220,8 @@ impl ResolverSet {
 pub(crate) mod tests {
     use super::*;
     use crate::clock::ManualClock;
-    use crate::dns::ResponseBuilder;
     use crate::dns::wire::TYPE_A;
+    use crate::dns::{ResponseBuilder, ServerSet};
     use std::time::UNIX_EPOCH;
 
     /// An upstream answering from a table of names; records which server was asked for what
@@ -302,11 +295,9 @@ pub(crate) mod tests {
         let zone = Arc::new(Zone::default());
         zone.answer("www.acme.example", &["198.51.100.14"]);
         let clock = Arc::new(ManualClock::new(UNIX_EPOCH + Duration::from_secs(1_000)));
-        let resolver = ProfileResolver::new(
-            vec!["10.66.0.53:53".parse().unwrap()],
-            exchange(&zone, "if-1"),
-            clock.clone(),
-        );
+        let servers = Arc::new(ServerSet::new(vec!["10.66.0.53:53".parse().unwrap()]));
+        let forwarder = Forwarder::new(exchange(&zone, "if-1"), servers);
+        let resolver = ProfileResolver::new(forwarder, clock.clone());
         (zone, clock, resolver)
     }
 

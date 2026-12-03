@@ -47,7 +47,9 @@ impl<'a> TunnelWatch<'a> {
             if link.luid != old.luid {
                 profile.routes.lock().unwrap().rebind(link.luid, now);
             }
-            if let Some(resolver) = self.parts.resolvers.get(name) {
+            // A fallback resolver is not bound to the adapter.
+            let bound = !profile.upstream.is_fallback();
+            if let Some(resolver) = self.parts.resolvers.get(name).filter(|_| bound) {
                 resolver.rebind(self.parts.bound.bound(profile.spec.address, link.if_index));
             }
             self.parts.log.with_profile(name).info(format!(

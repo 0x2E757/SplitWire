@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
 use crate::config::ProfileSettings;
+use crate::dns::Upstream;
 use crate::net::Ipv4Net;
 use crate::routes::RouteManager;
 use crate::stats::TrafficSeries;
@@ -17,7 +18,7 @@ pub struct ActiveProfile {
     /// The `profile.conf` it connected with; a change to `upstream` or `mtu` reconnects.
     pub settings: ProfileSettings,
     pub subnet: Ipv4Net,
-    pub upstream: Vec<SocketAddrV4>,
+    pub upstream: Upstream,
     pub link: Mutex<TunnelLink>,
     pub routes: Mutex<RouteManager>,
     pub handshakes: Mutex<HandshakePolicy>,

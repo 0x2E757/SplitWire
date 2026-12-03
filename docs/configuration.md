@@ -24,7 +24,7 @@ An invalid file blocks only its profile.
 | Key | Default | Valid | Applies |
 |---|---|---|---|
 | `connect_at_boot` | `false` | `true` or `false` | next start |
-| `upstream` | empty: the profile's `DNS=` | 1–4 IPv4 addresses, each with an optional `:port` | reconnects if connected |
+| `upstream` | empty: the profile's `DNS=`, else the fallback DNS | 1–4 IPv4 addresses, each with an optional `:port` | reconnects if connected |
 | `mtu` | empty: the profile's MTU, else 1420 | 1280–1500 | reconnects if connected |
 
 ## Saving

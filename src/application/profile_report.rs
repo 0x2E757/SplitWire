@@ -3,6 +3,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::wire_attempts::WireAttempts;
 use super::{Coordinator, ListsViewBuilder, RouteGroups, StatusReporter, StoredProfile};
+use crate::dns::Upstream;
 use crate::ipc::{ProfileDetail, ProfileRoutes};
 use crate::profile::Base64;
 use crate::tunnel::TunnelSpec;
@@ -69,14 +70,13 @@ impl<'a> ProfileReport<'a> {
             .iter()
             .find(|(p, _)| p == name)
             .map_or("", |(_, t)| t.as_str());
+        // Empty: the fallback DNS.
         let upstream: Vec<SocketAddrV4> = match (&active, &settings) {
-            (Some(active), _) => active.upstream.clone(),
-            (None, Some(settings)) if !settings.upstream.is_empty() => settings.upstream.clone(),
-            _ => facts
-                .dns
-                .iter()
-                .map(|ip| SocketAddrV4::new(*ip, 53))
-                .collect(),
+            (Some(active), _) => active.upstream.servers().to_vec(),
+            (None, settings) => {
+                let configured = settings.as_ref().map_or(&[][..], |s| &s.upstream[..]);
+                Upstream::choose(configured, &facts.dns).servers().to_vec()
+            }
         };
         let mut endpoint_addresses: Vec<_> = facts.endpoint.literal().into_iter().collect();
         if let Some(active) = &active {

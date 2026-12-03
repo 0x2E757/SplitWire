@@ -8,7 +8,7 @@ use crate::list::ListSet;
 use crate::presentation::transport::demo::Scenario;
 use crate::presentation::transport::demo::model::{DemoChart, DemoProfile};
 use crate::presentation::transport::demo::reports::DemoReports;
-use crate::profile::{ImportContext, ImportPreview, ImportRequest, Pin, WgConfParser};
+use crate::profile::{ImportContext, ImportPreview, ImportRequest, InitialList, Pin, WgConfParser};
 
 impl DemoEngine {
     pub(super) fn preview(&self, name: &str, file_name: &str, conf_text: &str) -> ImportPreview {
@@ -53,6 +53,8 @@ impl DemoEngine {
         let Some(conf) = WgConfParser::parse(conf_text).into_conf() else {
             return Self::refused("the .conf has a problem");
         };
+        let lists = ListSet::load(self.model.lists());
+        let list = InitialList::of(name, &conf.allowed, &lists).text();
         let template = DemoProfile {
             name: name.into(),
             colour,
@@ -79,7 +81,7 @@ impl DemoEngine {
                 .collect(),
             keepalive: conf.keepalive,
             imported: Scenario::now(),
-            list: String::new(),
+            list,
             routes: Vec::new(),
             settings: crate::config::ProfileSettings::NEW_FILE.into(),
             attempt: None,

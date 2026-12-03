@@ -297,7 +297,7 @@ pub fn page(context: &PageContext, view: &ProfilePageView, key: String) -> PageM
                     &mut out,
                     &Kit::icon("globe", 16, "$text2$"),
                     "Upstream DNS",
-                    "Empty: the profile’s DNS",
+                    "Empty: the profile’s DNS, else the fallback DNS",
                     blocked.upstream.problem.as_deref(),
                     &upstream,
                     blocked.upstream.problem.is_some()
@@ -479,7 +479,7 @@ pub fn page(context: &PageContext, view: &ProfilePageView, key: String) -> PageM
             Kit::xrow(
                 &mut out,
                 "Upstream DNS",
-                "Empty: the profile’s DNS; 1–4 IPv4[:port]",
+                "Empty: the profile’s DNS, else the fallback DNS; 1–4 IPv4[:port]",
                 &upstream,
                 view.upstream.changed,
                 view.upstream.problem.is_some(),

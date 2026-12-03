@@ -72,7 +72,8 @@ impl DemoProfile {
         ProfileSettings::parse(&self.name, &self.settings).unwrap_or_default()
     }
 
-    /// The DNS servers of the tunnel: `profile.conf`'s `upstream`, else the `.conf`'s `DNS=`.
+    /// The DNS servers of the tunnel: `profile.conf`'s `upstream`, else the `.conf`'s `DNS=`;
+    /// none: the fallback DNS.
     pub fn upstream(&self) -> Vec<SocketAddrV4> {
         let settings = self.parsed_settings();
         if settings.upstream.is_empty() {

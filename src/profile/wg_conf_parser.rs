@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
 use super::{Base64, ConfLine, Endpoint, LineOutcome, SecretKey, TunnelAddress};
-use crate::list::DomainName;
+use crate::list::{DomainName, RoutesList};
+use crate::net::Ipv4Net;
 
 /// What SplitWire reads from a WireGuard `.conf`: one IPv4 address, one peer.
 #[derive(Clone, Debug)]
@@ -15,6 +16,8 @@ pub struct WgConf {
     pub preshared_key: Option<SecretKey>,
     pub endpoint: Endpoint,
     pub keepalive: u16,
+    /// The peer's IPv4 networks of /8 or longer, host bits cleared: a new profile's first list.
+    pub allowed: Vec<Ipv4Net>,
 }
 
 /// A parsed `.conf`: every line's outcome, and the values when no line is a problem.
@@ -65,6 +68,7 @@ pub struct WgConfParser {
     preshared_key: Option<SecretKey>,
     endpoint: Option<Endpoint>,
     keepalive: u16,
+    allowed: Vec<Ipv4Net>,
 }
 
 impl WgConfParser {
@@ -73,6 +77,8 @@ impl WgConfParser {
     const SEARCH_DOMAIN: &'static str =
         "Search domains are not used; add the domain to the list if needed";
     const NO_IPV6: &'static str = "IPv6 is not supported";
+    const WIDER_THAN_LIST: &'static str = "Wider than /8: SplitWire routes only the profile's list";
+    const NOT_A_NETWORK: &'static str = "not an IPv4 network";
     const KEYS: [(&'static str, &'static str); 16] = [
         ("privatekey", "PrivateKey"),
         ("address", "Address"),
@@ -107,6 +113,7 @@ impl WgConfParser {
             preshared_key: None,
             endpoint: None,
             keepalive: 0,
+            allowed: Vec::new(),
         };
         for (index, raw) in text.lines().enumerate() {
             let content = raw.split('#').next().unwrap_or_default().trim();
@@ -156,12 +163,7 @@ impl WgConfParser {
                 self.value(line, key, value)
             }
             (Section::Peer, None) if key.eq_ignore_ascii_case("allowedips") => {
-                self.lines.push(ConfLine::ignored(
-                    line,
-                    "AllowedIPs",
-                    format!("AllowedIPs = {value}"),
-                    "SplitWire routes only the names on the profile's list",
-                ))
+                self.allowed_ips(line, value)
             }
             _ => self.lines.push(ConfLine::ignored(
                 line,
@@ -326,6 +328,43 @@ impl WgConfParser {
         self.list_line(line, "DNS", read, &ignored);
     }
 
+    /// `AllowedIPs` never blocks an import: what cannot start the list is ignored with its reason.
+    fn allowed_ips(&mut self, line: usize, value: &str) {
+        let mut ignored = Vec::new();
+        let mut read = false;
+        for item in Self::items(value) {
+            if item.contains(':') {
+                ignored.push((Self::NO_IPV6, item));
+                continue;
+            }
+            match Self::allowed_network(item) {
+                Ok(net) => {
+                    if !self.allowed.contains(&net) {
+                        self.allowed.push(net);
+                    }
+                    read = true;
+                }
+                Err(reason) => ignored.push((reason, item)),
+            }
+        }
+        self.list_line(line, "AllowedIPs", read, &ignored);
+    }
+
+    /// `10.0.0.0/24`, or an address as a /32. Host bits are cleared, as WireGuard does.
+    fn allowed_network(item: &str) -> Result<Ipv4Net, &'static str> {
+        let (address, prefix) = item.split_once('/').unwrap_or((item, "32"));
+        let net = address
+            .parse::<Ipv4Addr>()
+            .ok()
+            .zip(prefix.parse::<u8>().ok())
+            .and_then(|(address, prefix)| Ipv4Net::new(address, prefix))
+            .ok_or(Self::NOT_A_NETWORK)?;
+        if net.prefix() < RoutesList::MIN_PREFIX {
+            return Err(Self::WIDER_THAN_LIST);
+        }
+        Ok(net)
+    }
+
     /// A list line: read when anything was read, and one ignored entry per reason for the rest,
     /// shown as `DNS = …, partner.local`.
     fn list_line(&mut self, line: usize, key: &str, read: bool, ignored: &[(&'static str, &str)]) {
@@ -412,6 +451,7 @@ impl WgConfParser {
                     preshared_key: self.preshared_key,
                     endpoint,
                     keepalive: self.keepalive,
+                    allowed: self.allowed,
                 })
             }
             _ => None,
@@ -451,6 +491,7 @@ mod tests {
         assert_eq!(Base64::encode(&conf.peer_public_key), PUBLIC);
         assert_eq!(Base64::encode(conf.private_key.expose()), PRIVATE);
         assert!(conf.preshared_key.is_some());
+        assert!(conf.allowed.is_empty(), "a full tunnel starts no list");
         use LineOutcome::{Ignored, Read};
         assert_eq!(
             outcomes(&parsed),
@@ -490,10 +531,11 @@ mod tests {
                 (15, "PresharedKey = …", Read, ""),
                 (
                     16,
-                    "AllowedIPs = 0.0.0.0/0, ::/0",
+                    "AllowedIPs = 0.0.0.0/0",
                     Ignored,
-                    "SplitWire routes only the names on the profile's list"
+                    WgConfParser::WIDER_THAN_LIST
                 ),
+                (16, "AllowedIPs = ::/0", Ignored, "IPv6 is not supported"),
                 (17, "Endpoint = …", Read, ""),
                 (18, "PersistentKeepalive = …", Read, ""),
             ]
@@ -582,6 +624,49 @@ mod tests {
         assert_eq!(conf.address.prefix, 32);
         assert!(conf.dns.is_empty());
         assert!(conf.preshared_key.is_none());
+    }
+
+    #[test]
+    fn allowed_ips_of_8_or_longer_start_the_list_and_the_rest_never_block() {
+        let text = format!(
+            "[Interface]\nPrivateKey = {PRIVATE}\nAddress = 10.99.0.2/32\n[Peer]\n\
+             PublicKey = {PUBLIC}\nEndpoint = 198.51.100.7:51820\n\
+             AllowedIPs = 203.0.113.21/32, 203.0.113.22, 10.20.30.40/16, fd00::/8\n\
+             AllowedIPs = 0.0.0.0/1, 128.0.0.0/1, 203.0.113.22/32, 10.0.0.300/8, 10.0.0.0/40\n"
+        );
+        let parsed = WgConfParser::parse(&text);
+        let conf = parsed.conf().expect("AllowedIPs never blocks");
+        let allowed: Vec<String> = conf.allowed.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            allowed,
+            ["203.0.113.21/32", "203.0.113.22/32", "10.20.0.0/16"]
+        );
+        use LineOutcome::{Ignored, Read};
+        assert_eq!(
+            outcomes(&parsed)[4..],
+            [
+                (7, "AllowedIPs = …", Read, ""),
+                (
+                    7,
+                    "AllowedIPs = …, fd00::/8",
+                    Ignored,
+                    "IPv6 is not supported"
+                ),
+                (8, "AllowedIPs = …", Read, ""),
+                (
+                    8,
+                    "AllowedIPs = …, 0.0.0.0/1, 128.0.0.0/1",
+                    Ignored,
+                    WgConfParser::WIDER_THAN_LIST
+                ),
+                (
+                    8,
+                    "AllowedIPs = …, 10.0.0.300/8, 10.0.0.0/40",
+                    Ignored,
+                    WgConfParser::NOT_A_NETWORK
+                ),
+            ]
+        );
     }
 
     #[test]

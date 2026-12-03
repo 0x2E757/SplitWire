@@ -194,6 +194,7 @@ impl Engine {
             route_table: platform.routes.clone(),
             flusher: platform.flusher.clone(),
             bound: platform.bound.clone(),
+            fallback: fallback.clone(),
             nrpt: NrptSync::new(platform.nrpt.clone(), log.with_source("nrpt")),
             nrpt_policy: platform.nrpt_policy.clone(),
             guards: GuardSource::new(

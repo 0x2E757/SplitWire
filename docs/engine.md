@@ -10,13 +10,13 @@ the profile becomes `failed` with the attempt kept and `connect_failed` raised. 
 
 | # | Step | Does | Fails when |
 |---|---|---|---|
-| 1 | `profile` | both settings files valid, keys decrypted, an upstream known | a file is invalid, no `DNS=` and no `upstream` |
+| 1 | `profile` | both settings files valid, keys decrypted, the upstream chosen | a file is invalid |
 | 2 | `proxy` | the first profile binds the proxy (otherwise skipped) | the port is busy |
 | 3 | `guard` | base guard refreshed, endpoint resolved through the fallback, this tunnel a never-route of the others | the endpoint does not resolve |
 | 4 | `adapter` | adapter created, /32, MTU, no DNS | the driver or IP Helper refuses |
 | 5 | `peer` | peer configured, adapter up | the driver refuses |
 | 6 | `routes` | upstream /32s and statics on this adapter | its routes cannot be read |
-| 7 | `dns` | the bound upstream exchange and the resolver; the first handshake awaited | — |
+| 7 | `dns` | the resolver, bound to this adapter or on the fallback; the first handshake awaited | — |
 | 8 | `matcher` | the matcher with this profile; learned routes re-homed | — |
 | 9 | `nrpt` | rules synced to the union; Windows cache flushed | a registry write fails |
 | 10 | `state` | in `connected=` | `splitwire.state` cannot be written |

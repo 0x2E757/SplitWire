@@ -17,7 +17,7 @@ use splitwire::application::{DataFolder, Engine, EngineConfig, ProfileSet};
 use splitwire::clock::{Clock, SystemClock};
 use splitwire::dns::wire::{DnsQuery, DnsResponse, TYPE_A};
 use splitwire::dns::{NrptRules, ResponseBuilder};
-use splitwire::list::DomainName;
+use splitwire::list::{DomainName, ListSet};
 use splitwire::logs::Log;
 use splitwire::net::Ipv4Net;
 use splitwire::platform::composition::PlatformSet;
@@ -157,7 +157,13 @@ fn prepare(
     for (n, (name, key, address, endpoint, list)) in profiles_to_write.iter().enumerate() {
         let pin = Pin::new(n as u8 + 1).unwrap();
         profiles
-            .import(name, &conf(key, address, endpoint), pin, false)
+            .import(
+                name,
+                &conf(key, address, endpoint),
+                pin,
+                false,
+                &ListSet::default(),
+            )
             .unwrap();
         let stored = profiles.find(name).unwrap().name;
         fs::write(folder.list(&stored), list).unwrap();

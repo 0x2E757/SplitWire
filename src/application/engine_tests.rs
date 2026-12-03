@@ -29,7 +29,7 @@ use crate::platform::composition::PlatformSet;
 use crate::platform::dry_run::{
     DryRunAddressing, DryRunDnsFlush, DryRunFolderAccess, DryRunNrpt, DryRunRouteTable,
 };
-use crate::profile::fixtures::{FakeStore, OTHER_PRIVATE, PRIVATE, conf};
+use crate::profile::fixtures::{FakeStore, OTHER_PRIVATE, PRIVATE, PUBLIC, conf};
 use crate::profile::{Pin, ProfileState};
 use crate::routes::RouteTable;
 use crate::tunnel::{
@@ -274,7 +274,13 @@ fn rig(name: &str) -> Rig {
     {
         let text = conf(key, address, "10.66.0.53", endpoint);
         profiles
-            .import(profile, &text, Pin::new(n as u8 + 1).unwrap(), false)
+            .import(
+                profile,
+                &text,
+                Pin::new(n as u8 + 1).unwrap(),
+                false,
+                &crate::list::ListSet::default(),
+            )
             .unwrap();
         let stored = profiles.find(profile).unwrap().name;
         fs::write(folder.list(&stored), list).unwrap();
@@ -360,6 +366,29 @@ impl Rig {
         coordinator.reload_lists();
         self.zone.answer("www.keep.example", &["10.9.0.5"]);
         self.zone.answer("db.keep.example", &["10.9.0.6"]);
+    }
+
+    /// OpsLab: no `DNS=` and no `upstream`, so its listed names resolve through the fallback;
+    /// its list starts from `AllowedIPs`, and `ops.example` is added.
+    fn ops_lab(&self, coordinator: &Coordinator, keepalive: u16) {
+        let text = format!(
+            "[Interface]\nPrivateKey = {OTHER_PRIVATE}\nAddress = 10.44.0.2/32\n[Peer]\n\
+             PublicKey = {PUBLIC}\nEndpoint = 198.51.100.30:51820\n\
+             AllowedIPs = 203.0.113.21/32, 203.0.113.22/32, 0.0.0.0/0\n\
+             PersistentKeepalive = {keepalive}\n"
+        );
+        coordinator
+            .import("OpsLab", &text, Pin::new(5).unwrap(), false)
+            .unwrap();
+        let list = self.folder.profiles().join("OpsLab").join("routes.txt");
+        assert_eq!(
+            fs::read_to_string(&list).unwrap(),
+            "203.0.113.21\n203.0.113.22\n"
+        );
+        fs::write(&list, "203.0.113.21\n203.0.113.22\nops.example\n").unwrap();
+        coordinator.reload_lists();
+        self.zone.answer("www.ops.example", &["10.9.1.5"]);
+        self.zone.answer("db.ops.example", &["10.9.1.6"]);
     }
 }
 
@@ -863,7 +892,7 @@ fn imports_replaces_and_removes_through_the_coordinator() {
         .import("Contoso", &text, Pin::new(2).unwrap(), true)
         .unwrap();
     assert_eq!(
-        parts.active.get("Contoso").unwrap().upstream[0].ip(),
+        parts.active.get("Contoso").unwrap().upstream.servers()[0].ip(),
         &Ipv4Addr::new(10, 66, 0, 59)
     );
     coordinator.remove("Contoso").unwrap();
@@ -1034,6 +1063,77 @@ fn a_connect_without_a_handshake_succeeds_with_an_alert_until_one_comes() {
     rig.driver.handshakes.after(Some(1));
     coordinator.watch_tunnels();
     assert!(alert(&parts, "handshake_stale:KeepLab:").is_none());
+}
+
+#[test]
+fn a_profile_without_dns_resolves_listed_names_through_the_fallback_and_routes_them_in() {
+    let rig = rig("engine-fallback-upstream");
+    let coordinator = rig.start();
+    let parts = coordinator.parts().clone();
+    rig.ops_lab(&coordinator, 25);
+    coordinator.connect("OpsLab").unwrap();
+    assert_eq!(
+        results(&coordinator, "OpsLab"),
+        [Done, Done, Done, Done, Done, Done, Done, Done, Done, Done]
+    );
+    let profile = detail(&coordinator, "OpsLab", ConnectStep::Profile);
+    assert_eq!(
+        profile,
+        "keys decrypted; no upstream: listed names resolve through the fallback DNS"
+    );
+    let dns = detail(&coordinator, "OpsLab", ConnectStep::Dns);
+    assert_eq!(dns, "the fallback DNS; first handshake after 0.0 s");
+    assert!(parts.active.get("OpsLab").unwrap().upstream.is_fallback());
+    // The statics from AllowedIPs, and no /32 to an upstream.
+    let link = *parts.active.get("OpsLab").unwrap().link.lock().unwrap();
+    let host = |a, b, c, d| Ipv4Net::host(Ipv4Addr::new(a, b, c, d));
+    assert_eq!(
+        rig.table.inner.routes(link.luid),
+        [host(203, 0, 113, 21), host(203, 0, 113, 22)]
+    );
+    assert!(rig.nrpt.inner.rules().contains(&"ops.example".to_owned()));
+
+    assert_eq!(ask(&parts, "www.ops.example"), [Ipv4Addr::new(10, 9, 1, 5)]);
+    let (via, server, _) = rig.zone.calls().last().unwrap().clone();
+    assert_eq!(
+        (via.as_str(), server.to_string()),
+        ("fallback", "192.168.1.1:53".into())
+    );
+    assert!(asked_from(&rig, "10.44.0.2").is_empty());
+    assert!(
+        rig.table
+            .inner
+            .routes(link.luid)
+            .contains(&host(10, 9, 1, 5))
+    );
+
+    // A new adapter index does not bind the fallback resolver to it.
+    rig.driver.vanish(link.luid);
+    coordinator.watch_tunnels();
+    let new = *parts.active.get("OpsLab").unwrap().link.lock().unwrap();
+    assert_ne!(new.luid, link.luid);
+    assert_eq!(ask(&parts, "db.ops.example"), [Ipv4Addr::new(10, 9, 1, 6)]);
+    assert_eq!(rig.zone.calls().last().unwrap().0, "fallback");
+}
+
+#[test]
+fn without_a_keepalive_or_an_upstream_connect_neither_probes_nor_waits() {
+    let rig = rig("engine-fallback-no-keepalive");
+    let coordinator = rig.start();
+    let parts = coordinator.parts().clone();
+    rig.ops_lab(&coordinator, 0);
+    rig.driver.handshakes.after(None);
+    let start = rig.clock.now();
+    coordinator.connect("OpsLab").unwrap();
+    assert_eq!(rig.clock.now(), start);
+    let dns = detail(&coordinator, "OpsLab", ConnectStep::Dns);
+    assert_eq!(
+        dns,
+        "the fallback DNS; no keepalive and no upstream: the first handshake comes with traffic"
+    );
+    assert!(rig.zone.calls().is_empty(), "nothing was probed");
+    assert!(alert(&parts, "handshake_stale:OpsLab:").is_none());
+    assert!(rig.nrpt.inner.rules().contains(&"ops.example".to_owned()));
 }
 
 #[test]

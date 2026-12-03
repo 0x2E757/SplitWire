@@ -13,8 +13,7 @@ has no NRPT rule and resolves normally.
 One proxy on `listen` (loopback only), UDP and TCP, running while a profile is connected. `QueryHandler` sends:
 
 - bypass names and every profile's endpoint host to the fallback DNS;
-- a listed name to its profile's `ProfileResolver`: its own cache, then its upstream through its bound exchange; AAAA
-  is an empty NOERROR;
+- a listed name to its profile's `ProfileResolver`: its own cache, then its upstream; AAAA is an empty NOERROR;
 - every other name to the fallback.
 
 TTLs are capped at `max_ttl`. The addresses of a listed answer are routed on the profile's adapter **before** the
@@ -36,7 +35,8 @@ dropped and the Windows cache is flushed; the next answer learns on the right ad
 
 Each profile asks its upstream (`upstream`, else the `.conf`'s `DNS=`) through a socket bound to its tunnel address
 with `IP_UNICAST_IF` on its adapter, and gets a /32 to each upstream server on its adapter. The exchange is rebuilt
-when the adapter's index changes. After 3 failures in a row, or 30 s without an answer, `upstream_unreachable` is
+when the adapter's index changes. A profile with neither (`dns::Upstream::Fallback`) asks the fallback DNS like
+an unlisted name, so its listed names are visible to that server; the answers still route through its tunnel. After 3 failures in a row, or 30 s without an answer, `upstream_unreachable` is
 raised until an answer comes. Right after a Connect, and while the last handshake is over 180 s old, a failed
 exchange is retried for up to 10 s before SERVFAIL; the first answer since the Connect or a failure flushes the
 Windows cache ([warm-up](warm-up.md)).

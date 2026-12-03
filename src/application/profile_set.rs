@@ -9,8 +9,8 @@ use crate::clock::{Clock, unix_secs};
 use crate::config::{ProfileIndex, ProfileSettings};
 use crate::list::ListSet;
 use crate::profile::{
-    AdapterGuid, ImportContext, ImportPreview, ImportRequest, KnownProfile, Pin, Profile,
-    ProfileCodec, ProfileFacts, ProfileName, SecretStore, WgConfParser,
+    AdapterGuid, ImportContext, ImportPreview, ImportRequest, InitialList, KnownProfile, Pin,
+    Profile, ProfileCodec, ProfileFacts, ProfileName, SecretStore, WgConfParser,
 };
 
 /// A profile on disk: its name, colour and, when its blob could be read, its facts.
@@ -139,15 +139,17 @@ impl ProfileSet {
         )
     }
 
-    /// Imports a new profile (off, empty list, `connect_at_boot=false`, at the end of the order) or
-    /// replaces the `.conf` of an existing one (its list, settings, colour, position and adapter
-    /// GUID stay). It repeats the preview's validation; a failure changes nothing.
+    /// Imports a new profile (off, its list from `AllowedIPs` minus what `lists` already hold,
+    /// `connect_at_boot=false`, at the end of the order) or replaces the `.conf` of an existing
+    /// one (its list, settings, colour, position and adapter GUID stay). It repeats the
+    /// preview's validation; a failure changes nothing.
     pub fn import(
         &mut self,
         name: &str,
         conf_text: &str,
         colour: Pin,
         replace: bool,
+        lists: &ListSet,
     ) -> Result<ProfileFacts, ProfileError> {
         let exact = self.exact(name);
         match (replace, &exact) {
@@ -161,7 +163,6 @@ impl ProfileSet {
         let parsed = WgConfParser::parse(conf_text);
         let known = self.known(&[]);
         let replaced = exact.as_ref().and_then(|n| self.open(n).ok());
-        let lists = ListSet::default();
         let request = ImportRequest {
             name,
             file_name: "",
@@ -172,7 +173,7 @@ impl ProfileSet {
             &parsed,
             &ImportContext {
                 profiles: &known,
-                lists: &lists,
+                lists,
                 replaced: replaced.as_ref(),
                 endpoint_addresses: &[],
                 answers: &[],
@@ -198,8 +199,9 @@ impl ProfileSet {
             }
             None => {
                 let name = ProfileName::parse(name).map_err(|p| ProfileError::Refused(vec![p]))?;
+                let list = InitialList::of(name.as_str(), &conf.allowed, lists);
                 let profile = Profile::from_conf(conf, self.new_guid(), imported);
-                self.create(&name, &profile, colour)?;
+                self.create(&name, &profile, colour, &list.text())?;
                 Ok(profile.facts)
             }
         }
@@ -233,12 +235,14 @@ impl ProfileSet {
         name: &ProfileName,
         profile: &Profile,
         colour: Pin,
+        list: &str,
     ) -> Result<(), ProfileError> {
         let directory = self.folder.profile(name);
         let created = !directory.exists();
         let result = (|| -> Result<(), ProfileError> {
             fs::create_dir_all(&directory)?;
-            self.folder.write(&self.folder.list(name), b"")?;
+            self.folder
+                .write(&self.folder.list(name), list.as_bytes())?;
             self.folder.write(
                 &self.folder.profile_settings(name),
                 ProfileSettings::NEW_FILE.as_bytes(),
@@ -375,7 +379,9 @@ mod tests {
     fn a_new_profile_gets_its_folder_files_and_index_line() {
         let folder = scratch("import");
         let mut set = open_set(&folder);
-        let facts = set.import("AcmeCorp", &full_conf(), pin(2), false).unwrap();
+        let facts = set
+            .import("AcmeCorp", &full_conf(), pin(2), false, &ListSet::default())
+            .unwrap();
         assert_eq!(facts.imported, 1_792_423_315);
         let acme = ProfileName::parse("AcmeCorp").unwrap();
         assert_eq!(fs::read_to_string(folder.list(&acme)).unwrap(), "");
@@ -401,8 +407,11 @@ mod tests {
     fn replace_swaps_the_blob_and_keeps_everything_else() {
         let folder = scratch("replace");
         let mut set = open_set(&folder);
-        let first = set.import("AcmeCorp", &full_conf(), pin(4), false).unwrap();
-        set.import("Partner", &partner(), pin(1), false).unwrap();
+        let first = set
+            .import("AcmeCorp", &full_conf(), pin(4), false, &ListSet::default())
+            .unwrap();
+        set.import("Partner", &partner(), pin(1), false, &ListSet::default())
+            .unwrap();
         let acme = ProfileName::parse("AcmeCorp").unwrap();
         fs::write(folder.list(&acme), "corp.com\n").unwrap();
         fs::write(folder.profile_settings(&acme), "connect_at_boot=true\n").unwrap();
@@ -412,7 +421,9 @@ mod tests {
             "10.66.0.59",
             "vpn.example.com:51820",
         );
-        let second = set.import("AcmeCorp", &text, pin(6), true).unwrap();
+        let second = set
+            .import("AcmeCorp", &text, pin(6), true, &ListSet::default())
+            .unwrap();
         assert_eq!(second.guid, first.guid);
         assert_eq!(second.dns, [Ipv4Addr::new(10, 66, 0, 59)]);
         assert_eq!(names(&set), ["AcmeCorp=4", "Partner=1"]);
@@ -433,22 +444,23 @@ mod tests {
     fn refusals_change_nothing() {
         let folder = scratch("refuse");
         let mut set = open_set(&folder);
-        set.import("AcmeCorp", &full_conf(), pin(1), false).unwrap();
+        set.import("AcmeCorp", &full_conf(), pin(1), false, &ListSet::default())
+            .unwrap();
         let blob = fs::read(folder.blob(&ProfileName::parse("AcmeCorp").unwrap())).unwrap();
         let refused = |result: Result<ProfileFacts, ProfileError>| match result {
             Err(ProfileError::Refused(problems)) => problems,
             other => panic!("{other:?}"),
         };
         assert_eq!(
-            refused(set.import("acmecorp", &partner(), pin(2), false)),
+            refused(set.import("acmecorp", &partner(), pin(2), false, &ListSet::default())),
             ["AcmeCorp already exists; choose another name"]
         );
         assert_eq!(
-            refused(set.import("AcmeCorp", &partner(), pin(2), false)),
+            refused(set.import("AcmeCorp", &partner(), pin(2), false, &ListSet::default())),
             ["AcmeCorp already exists; choose another name"]
         );
         assert!(matches!(
-            set.import("Ghost", &partner(), pin(2), true),
+            set.import("Ghost", &partner(), pin(2), true, &ListSet::default()),
             Err(ProfileError::UnknownProfile(_))
         ));
         let overlap = conf(
@@ -458,10 +470,19 @@ mod tests {
             "198.51.100.9:51820",
         );
         assert!(
-            refused(set.import("Overlap", &overlap, pin(2), false))[0]
+            refused(set.import("Overlap", &overlap, pin(2), false, &ListSet::default()))[0]
                 .contains("Overlaps AcmeCorp")
         );
-        assert!(!refused(set.import("AcmeCorp", "[Interface]\n", pin(1), true)).is_empty());
+        assert!(
+            !refused(set.import(
+                "AcmeCorp",
+                "[Interface]\n",
+                pin(1),
+                true,
+                &ListSet::default()
+            ))
+            .is_empty()
+        );
         assert_eq!(
             fs::read(folder.blob(&ProfileName::parse("AcmeCorp").unwrap())).unwrap(),
             blob
@@ -486,7 +507,7 @@ mod tests {
         let clock = Arc::new(ManualClock::new(UNIX_EPOCH));
         let mut set = ProfileSet::load(folder.clone(), Arc::new(BrokenStore), clock).unwrap();
         assert!(matches!(
-            set.import("AcmeCorp", &full_conf(), pin(1), false),
+            set.import("AcmeCorp", &full_conf(), pin(1), false, &ListSet::default()),
             Err(ProfileError::Io(_))
         ));
         assert!(!folder.profiles().join("AcmeCorp").exists());
@@ -498,15 +519,18 @@ mod tests {
     fn removes_recolours_and_reorders_at_once() {
         let folder = scratch("order");
         let mut set = open_set(&folder);
-        set.import("AcmeCorp", &full_conf(), pin(1), false).unwrap();
-        set.import("Partner", &partner(), pin(2), false).unwrap();
+        set.import("AcmeCorp", &full_conf(), pin(1), false, &ListSet::default())
+            .unwrap();
+        set.import("Partner", &partner(), pin(2), false, &ListSet::default())
+            .unwrap();
         let home = conf(
             OTHER_PRIVATE,
             "10.3.0.2/32",
             "10.3.0.1",
             "198.51.100.30:51820",
         );
-        set.import("HomeLab", &home, pin(3), false).unwrap();
+        set.import("HomeLab", &home, pin(3), false, &ListSet::default())
+            .unwrap();
         set.move_profile("homelab", 0).unwrap();
         set.set_colour("Partner", pin(5)).unwrap();
         assert_eq!(
@@ -531,8 +555,10 @@ mod tests {
     fn load_reconciles_the_index_and_keeps_unreadable_profiles() {
         let folder = scratch("load");
         let mut set = open_set(&folder);
-        set.import("AcmeCorp", &full_conf(), pin(1), false).unwrap();
-        set.import("Partner", &partner(), pin(2), false).unwrap();
+        set.import("AcmeCorp", &full_conf(), pin(1), false, &ListSet::default())
+            .unwrap();
+        set.import("Partner", &partner(), pin(2), false, &ListSet::default())
+            .unwrap();
         fs::write(folder.index(), "Gone = 4\nPartner = 2\n").unwrap();
         fs::write(
             folder.blob(&ProfileName::parse("Partner").unwrap()),
@@ -553,7 +579,8 @@ mod tests {
     fn previews_through_the_set_mark_a_connected_replace() {
         let folder = scratch("preview");
         let mut set = open_set(&folder);
-        set.import("AcmeCorp", &full_conf(), pin(1), false).unwrap();
+        set.import("AcmeCorp", &full_conf(), pin(1), false, &ListSet::default())
+            .unwrap();
         let lists = ListSet::default();
         let connected = ["AcmeCorp".to_owned()];
         let inputs = PreviewInputs {
@@ -581,7 +608,8 @@ mod tests {
     fn no_key_reaches_any_file_but_the_blob() {
         let folder = scratch("redaction");
         let mut set = open_set(&folder);
-        set.import("AcmeCorp", &full_conf(), pin(1), false).unwrap();
+        set.import("AcmeCorp", &full_conf(), pin(1), false, &ListSet::default())
+            .unwrap();
         let mut shown = format!("{:?}", set.profiles());
         for path in [
             folder.index(),
