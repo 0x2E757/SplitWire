@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::data_folder::tests::scratch;
 use super::guard_source::tests::FakeProbe;
-use super::{Coordinator, DataFolder, Engine, EngineConfig, EngineParts, ProfileSet};
+use super::{Coordinator, DataFolder, Engine, EngineConfig, EngineParts, ProfileSet, RestoreRetry};
 use crate::alerts::AlertKind;
 use crate::clock::{Clock, ManualClock};
 use crate::config::{SettingChange, SettingsScope};
@@ -24,7 +24,7 @@ use crate::dns::{
 };
 use crate::list::DomainName;
 use crate::logs::Log;
-use crate::net::Ipv4Net;
+use crate::net::{Ipv4Net, NetworkProbe, OnLinkNetwork};
 use crate::platform::composition::PlatformSet;
 use crate::platform::dry_run::{
     DryRunAddressing, DryRunDnsFlush, DryRunFolderAccess, DryRunNrpt, DryRunRouteTable,
@@ -210,6 +210,25 @@ impl NrptPolicyProbe for FakePolicy {
     }
 }
 
+/// `FakeProbe`'s machine, whose network has no DNS server while `offline`, as at boot.
+#[derive(Default)]
+struct BootProbe {
+    offline: AtomicBool,
+}
+
+impl NetworkProbe for BootProbe {
+    fn on_link_networks(&self) -> io::Result<Vec<OnLinkNetwork>> {
+        FakeProbe.on_link_networks()
+    }
+
+    fn default_route_dns(&self) -> io::Result<Vec<Ipv4Addr>> {
+        if self.offline.load(Ordering::SeqCst) {
+            return Ok(Vec::new());
+        }
+        FakeProbe.default_route_dns()
+    }
+}
+
 /// Bound exchanges of the zone, named `<source>#<index>`.
 struct ZoneFactory {
     zone: Arc<Zone>,
@@ -231,6 +250,7 @@ struct Rig {
     nrpt: Arc<FlakyNrpt>,
     policy: Arc<FakePolicy>,
     flusher: Arc<DryRunDnsFlush>,
+    probe: Arc<BootProbe>,
 }
 
 const ACME_LIST: &str = "acme.example\ncorp.example\n172.20.0.0/16\n";
@@ -307,6 +327,7 @@ fn rig(name: &str) -> Rig {
         }),
         policy: Arc::default(),
         flusher: Arc::new(DryRunDnsFlush::new(log)),
+        probe: Arc::default(),
     }
 }
 
@@ -319,7 +340,7 @@ impl Rig {
             nrpt: self.nrpt.clone(),
             nrpt_policy: self.policy.clone(),
             flusher: self.flusher.clone(),
-            probe: Arc::new(FakeProbe),
+            probe: self.probe.clone(),
             exchange: zone_exchange(&self.zone, "fallback"),
             bound: Arc::new(ZoneFactory {
                 zone: self.zone.clone(),
@@ -673,6 +694,81 @@ fn boot_restores_connect_at_boot_a_crash_restores_all_and_bad_settings_nothing()
             .active()
             .iter()
             .all(|a| a.kind() != AlertKind::SettingsInvalid)
+    );
+}
+
+#[test]
+fn a_restore_waits_for_the_network_and_retries_within_the_window() {
+    let rig = rig("engine-boot-retry");
+    rig.write("AcmeCorp", "profile.conf", "connect_at_boot=true\n");
+    fs::write(rig.folder.state(), "connected=AcmeCorp\n").unwrap();
+    let connect_failed = |c: &Coordinator| {
+        c.parts()
+            .alerts
+            .active()
+            .iter()
+            .any(|a| a.kind() == AlertKind::ConnectFailed)
+    };
+
+    // No DNS yet: no try, no alert, until Windows gives the network one.
+    rig.probe.offline.store(true, Ordering::SeqCst);
+    let waiting = rig.start();
+    assert!(waiting.parts().active.is_empty());
+    assert!(rig.log.contains("no fallback DNS server known"));
+    assert!(
+        rig.log
+            .contains("the restore waits up to 30 s for the network")
+    );
+    rig.clock.advance(Duration::from_secs(1));
+    waiting.retry_restores();
+    assert!(waiting.parts().active.is_empty());
+    assert!(!connect_failed(&waiting));
+    rig.probe.offline.store(false, Ordering::SeqCst);
+    rig.clock.advance(Duration::from_secs(1));
+    waiting.retry_restores();
+    assert_eq!(waiting.parts().active.names(), ["AcmeCorp"]);
+    waiting.disconnect_all(true);
+
+    // A failed try is tried again after 5 s.
+    rig.driver.fail_create.store(true, Ordering::SeqCst);
+    let failing = rig.start();
+    assert!(connect_failed(&failing));
+    assert!(rig.log.contains("trying again in 5 s"));
+    rig.driver.fail_create.store(false, Ordering::SeqCst);
+    rig.clock.advance(Duration::from_secs(4));
+    failing.retry_restores();
+    assert!(failing.parts().active.is_empty());
+    rig.clock.advance(Duration::from_secs(1));
+    failing.retry_restores();
+    assert_eq!(failing.parts().active.names(), ["AcmeCorp"]);
+    failing.disconnect_all(true);
+
+    // After the window the last try is made even without DNS, and nothing follows it.
+    rig.probe.offline.store(true, Ordering::SeqCst);
+    let late = rig.start();
+    rig.clock.advance(RestoreRetry::WINDOW);
+    late.retry_restores();
+    assert!(connect_failed(&late));
+    assert!(rig.log.contains(
+        "restore: step 3 (guard) failed: vpn.acme.example did not resolve: no fallback DNS server is known yet"
+    ));
+    assert!(!rig.log.contains("known yet; trying again"));
+    rig.probe.offline.store(false, Ordering::SeqCst);
+    rig.clock.advance(Duration::from_secs(60));
+    late.retry_restores();
+    assert!(late.parts().active.is_empty());
+
+    // A Disconnect while it waits ends the retries and leaves connected=.
+    rig.probe.offline.store(true, Ordering::SeqCst);
+    let dropped = rig.start();
+    dropped.disconnect("AcmeCorp").unwrap();
+    rig.probe.offline.store(false, Ordering::SeqCst);
+    rig.clock.advance(Duration::from_secs(5));
+    dropped.retry_restores();
+    assert!(dropped.parts().active.is_empty());
+    assert_eq!(
+        fs::read_to_string(rig.folder.state()).unwrap(),
+        "connected=\n"
     );
 }
 

@@ -12,7 +12,7 @@ Part of [Architecture](../architecture.md).
 | `EngineParts`, `Inventory`, `ActiveProfiles`, `ProfileStates` | what the engine acts on; the files as read; the connected profiles; every profile's state |
 | `GuardSource`, `DnsService`, `DnsProxy`, `UdpServer`, `TcpServer` | never-routes and fallback; an answer routed before it leaves; the proxy on std threads ([routing and DNS](../routing-and-dns.md)) |
 | `Scheduler`, `TunnelWatch`, `Maintenance`, `FileWatcher`, `TrafficSampler` | the periodic jobs on one thread |
-| `AlertService`, `BootRestore`, `SettingsReload`, `ListService`, `ListsReload`, `ProfileOps` | alerts; what start restores; settings applied live or by reconnect; list edits with `base_rev` and their pickup; import, remove, preview |
+| `AlertService`, `BootRestore`, `RestoreRetry`, `SettingsReload`, `ListService`, `ListsReload`, `ProfileOps` | alerts; what start restores, and retries; settings applied live or by reconnect; list edits with `base_rev` and their pickup; import, remove, preview |
 | `DataFolder`, `FolderAccess`, `ProfileSet`, `SettingsFiles` | paths and atomic writes; the folder's ACL; profiles and settings on disk ([files](../files.md)) |
 | `WireGuardTunnel` | the `Tunnel` kind over `WireGuardDriver` ([tunnel](../tunnel.md)) |
 

@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use super::{
     ConnectRun, EngineParts, Inventory, ListRefusal, ListService, ListsReload, Maintenance,
-    ProfileError, ProfileOps, SaveRefused, SettingsReload, StoredProfile, Teardown, TunnelWatch,
+    ProfileError, ProfileOps, RestoreRetry, SaveRefused, SettingsReload, StoredProfile, Teardown,
+    TunnelWatch,
 };
 use crate::alerts::{AlertKind, AlertTexts};
 use crate::config::{MergedFile, SettingChange};
@@ -39,10 +40,11 @@ pub type Reconnected = (String, Result<(), CoordinatorError>);
 /// The one lock over every state change: connect, disconnect, recover, the reloads
 /// and the list edits run one at a time. The DNS path never takes it, and neither does status:
 /// the profiles on disk are also published (`catalog`) for readers that must not wait for a
-/// Connect.
+/// Connect. `retry` is only taken under the inventory lock.
 pub struct Coordinator {
     parts: Arc<EngineParts>,
     inventory: Mutex<Inventory>,
+    retry: Mutex<RestoreRetry>,
     lists: ListService,
     catalog: RwLock<Vec<StoredProfile>>,
     profiles_rev: AtomicU64,
@@ -52,9 +54,11 @@ impl Coordinator {
     pub fn new(parts: Arc<EngineParts>, inventory: Inventory) -> Self {
         let lists = ListService::new(parts.folder.clone());
         let catalog = RwLock::new(inventory.profiles.profiles());
+        let retry = Mutex::new(RestoreRetry::new(parts.clock.now()));
         Self {
             parts,
             inventory: Mutex::new(inventory),
+            retry,
             lists,
             catalog,
             profiles_rev: AtomicU64::new(1),
@@ -129,10 +133,11 @@ impl Coordinator {
         }
     }
 
-    /// Connects what `connected=` restores at start, then the names asked for (`--connect`).
+    /// Connects what `connected=` restores at start, then the names asked for (`--connect`);
+    /// those waiting for the network or failed are tried again by `retry_restores`.
     pub fn restore(&self, restore_all: bool, extra: &[String]) {
+        let mut inventory = self.lock();
         let names = {
-            let inventory = self.lock();
             let profiles: Vec<_> = inventory
                 .profiles
                 .profiles()
@@ -159,15 +164,38 @@ impl Coordinator {
             names.extend(extra.iter().cloned());
             names
         };
+        if !names.is_empty() && self.parts.guards.fallback_servers().is_empty() {
+            self.parts.log.info(format!(
+                "no fallback DNS server yet: the restore waits up to {} s for the network",
+                RestoreRetry::WINDOW.as_secs()
+            ));
+        }
         for name in names {
-            match self.connect(&name) {
-                Ok(()) => {}
+            match Self::known(&inventory, &name) {
+                Ok(name) => self.restore_locked(&mut inventory, name),
                 Err(e) => self
                     .parts
                     .log
                     .with_profile(&name)
                     .error(format!("restore: {e}")),
             }
+        }
+    }
+
+    /// Tries again the restores that are due (every second).
+    pub fn retry_restores(&self) {
+        let mut inventory = self.lock();
+        let due = self.retry().due(self.parts.clock.now());
+        if due.is_empty() {
+            return;
+        }
+        self.parts.guards.refresh();
+        for name in due {
+            if Self::known(&inventory, name.as_str()).is_err() {
+                self.retry().forget(name.as_str());
+                continue;
+            }
+            self.restore_locked(&mut inventory, name);
         }
     }
 
@@ -441,6 +469,30 @@ impl Coordinator {
             .collect()
     }
 
+    /// One restore try. Within `RestoreRetry::WINDOW` of the start it waits while no fallback
+    /// DNS server is known (Windows may not have set the network up yet), and a failure is
+    /// tried again after `RestoreRetry::INTERVAL`.
+    fn restore_locked(&self, inventory: &mut Inventory, name: ProfileName) {
+        if self.parts.active.contains(name.as_str()) {
+            self.retry().forget(name.as_str());
+            return;
+        }
+        let now = self.parts.clock.now();
+        if self.parts.guards.fallback_servers().is_empty() && !self.retry().over(now) {
+            self.retry().wait(&name, now);
+            return;
+        }
+        if let Err(e) = self.connect_locked(inventory, name.clone()) {
+            let log = self.parts.log.with_profile(name.as_str());
+            if self.retry().postpone(&name, self.parts.clock.now()) {
+                let wait = RestoreRetry::INTERVAL.as_secs();
+                log.error(format!("restore: {e}; trying again in {wait} s"));
+            } else {
+                log.error(format!("restore: {e}"));
+            }
+        }
+    }
+
     fn connect_locked(
         &self,
         inventory: &mut Inventory,
@@ -454,6 +506,7 @@ impl Coordinator {
         let result = ConnectRun::new(&self.parts, inventory, name).run();
         match result {
             Ok(attempt) => {
+                self.retry().forget(&key);
                 self.parts.states.attempt(&key, attempt);
                 self.parts.states.set(
                     &key,
@@ -474,7 +527,11 @@ impl Coordinator {
         }
     }
 
+    /// A Disconnect asked for (`keep_state` false) also ends the profile's restore retries.
     fn disconnect_locked(&self, inventory: &mut Inventory, name: &str, keep_state: bool) {
+        if !keep_state {
+            self.retry().forget(name);
+        }
         if !self.parts.active.contains(name) {
             if !keep_state {
                 Teardown::new(&self.parts, inventory).unstate(name);
@@ -506,6 +563,12 @@ impl Coordinator {
             .into_iter()
             .map(|p| p.name)
             .collect()
+    }
+
+    fn retry(&self) -> MutexGuard<'_, RestoreRetry> {
+        self.retry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn lock(&self) -> MutexGuard<'_, Inventory> {

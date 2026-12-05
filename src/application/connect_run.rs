@@ -235,10 +235,15 @@ impl<'a> ConnectRun<'a> {
                 .iter()
                 .map(ToString::to_string)
                 .collect();
-            format!(
-                "{host} did not resolve through the fallback DNS {}: {e}",
-                fallback.join(", ")
-            )
+            if fallback.is_empty() {
+                // At boot the network often has no DNS server yet.
+                format!("{host} did not resolve: no fallback DNS server is known yet")
+            } else {
+                format!(
+                    "{host} did not resolve through the fallback DNS {}: {e}",
+                    fallback.join(", ")
+                )
+            }
         })?;
         let endpoint = SocketAddrV4::new(addresses[0], facts.endpoint.port);
         let subnet = facts.address.subnet();

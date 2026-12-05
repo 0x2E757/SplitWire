@@ -250,6 +250,7 @@ impl Engine {
     fn jobs(coordinator: &Arc<Coordinator>, sampler: &Arc<TrafficSampler>) -> Vec<Job> {
         let watcher = FileWatcher::new(coordinator.clone());
         let (watch, maintain) = (coordinator.clone(), coordinator.clone());
+        let restore = coordinator.clone();
         let sampler = sampler.clone();
         vec![
             Job {
@@ -266,6 +267,11 @@ impl Engine {
                 name: "tunnel watch",
                 period: Duration::from_secs(10),
                 run: Box::new(move || watch.watch_tunnels()),
+            },
+            Job {
+                name: "restore retry",
+                period: Duration::from_secs(1),
+                run: Box::new(move || restore.retry_restores()),
             },
             Job {
                 name: "maintenance",

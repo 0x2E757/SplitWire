@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::dns::ServerSet;
@@ -15,6 +16,8 @@ pub struct GuardSource {
     probe: Arc<dyn NetworkProbe>,
     fallback: Arc<ServerSet>,
     configured: Mutex<Vec<Ipv4Addr>>,
+    /// Whether the fallback servers were logged: the first refresh logs them even when empty.
+    reported: AtomicBool,
     endpoints: Arc<EndpointAddresses>,
     on_link: Mutex<Vec<OnLinkNetwork>>,
     tunnels: Mutex<BTreeMap<String, Ipv4Net>>,
@@ -32,6 +35,7 @@ impl GuardSource {
             probe,
             fallback,
             configured: Mutex::new(Vec::new()),
+            reported: AtomicBool::new(false),
             endpoints,
             on_link: Mutex::new(Vec::new()),
             tunnels: Mutex::new(BTreeMap::new()),
@@ -110,7 +114,8 @@ impl GuardSource {
             configured
         };
         let servers: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::from((*ip, 53))).collect();
-        if servers != self.fallback.get() {
+        let first = !self.reported.swap(true, Ordering::SeqCst);
+        if first || servers != self.fallback.get() {
             if servers.is_empty() {
                 self.log.warn(
                     "no fallback DNS server known: endpoints, bypass and unlisted names fail",

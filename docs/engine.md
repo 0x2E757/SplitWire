@@ -22,8 +22,8 @@ the profile becomes `failed` with the attempt kept and `connect_failed` raised. 
 | 10 | `state` | in `connected=` | `splitwire.state` cannot be written |
 
 `Tunnel::up` does steps 4 and 5 at once; its error says which part failed. Step 7 waits up to 10 s for the first
-handshake (probing a peer without a keepalive), so NRPT sends no name to a tunnel that cannot carry it yet;
-without one the Connect still succeeds ([warm-up](warm-up.md)).
+handshake, so NRPT sends no name to a tunnel that cannot carry it yet; without
+one the Connect still succeeds ([warm-up](warm-up.md)).
 
 A connection has no duration: it lasts until Disconnect, Remove or a stop. A Connect of a connected profile
 changes nothing.
@@ -40,8 +40,10 @@ profile the proxy stops.
 2. Every SplitWire NRPT rule is removed and the Windows cache flushed.
 3. Settings, profiles and lists are read: `held_off`, `blocked` and their alerts.
 4. Restore (`BootRestore`): `connected=` profiles with `connect_at_boot=true`; after a crash every one. An invalid
-   `splitwire.conf` restores nothing and leaves `connected=` as is.
-5. The scheduler starts: files and traffic samples every second, `TunnelWatch` every 10 s, maintenance
-   (guard, expiry, alerts, Group Policy probe, proxy watchdog) every 30 s.
+   `splitwire.conf` restores nothing and leaves `connected=` as is. In the first 30 s (`RestoreRetry`) a restore
+   waits for a fallback DNS server and a failed one is retried every 5 s, then once more; Connect or
+   Disconnect ends it.
+5. The scheduler starts: files, traffic samples and restore retries every second, `TunnelWatch` every 10 s,
+   maintenance (guard, expiry, alerts, GP probe, proxy watchdog) every 30 s.
 
 Stop disconnects everything (keeping `connected=`) and deletes the marker.
